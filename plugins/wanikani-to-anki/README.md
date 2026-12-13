@@ -1,5 +1,26 @@
 # WaniKani to Anki
 
+> **Deprecated (2026-12-12): no longer needed. Disable this script in Tampermonkey.**
+>
+> The Anki `Notes` field of every Beginning Japanese note for a WaniKani vocabulary
+> word is now filled automatically by
+> [`tools/one_off/wanikani_vocab_notes.py`](https://github.com/vbomedeiros/anki-plugins/blob/main/tools/one_off/wanikani_vocab_notes.py)
+> in the anki-plugins repository (locally
+> `~/Code/anki-plugins/tools/one_off/wanikani_vocab_notes.py`). Its HTML builder,
+> [`wanikani_vocab_html.py`](https://github.com/vbomedeiros/anki-plugins/blob/main/tools/one_off/wanikani_vocab_html.py),
+> reproduces this script's 5.0.3 output from the WaniKani API without a browser.
+> It was checked byte-for-byte against this script's live output on several pages.
+> Every WaniKani vocabulary word already has a note, created by
+> [WaniKani Generated Notes](../wanikani-generated-notes/)' preparation workflow.
+>
+> For newly created notes, run these from `~/Code/anki-plugins/tools/one_off`:
+> `python3 wanikani_vocab_notes.py fetch`, then
+> `python3 wanikani_vocab_notes.py plan --fronts WORD,...`, then
+> `python3 wanikani_vocab_notes.py apply --actions fill`. See that folder's README for the merge policy used
+> when `Notes` already has content. Keep this script only as a reference for the
+> output format. Changes to WaniKani's page rendering would need to be mirrored
+> in `wanikani_vocab_html.py`, not here.
+
 Adds a "For Anki HTML import" section to every WaniKani vocabulary page. Builds clean, copy-ready HTML for pasting directly into Anki's HTML editor — including the vocabulary's meaning, reading, word type, and the mnemonic explanations for each component kanji.
 
 **Requires:** [WaniKani Open Framework (WKOF)](https://community.wanikani.com/t/instructions-installing-wanikani-open-framework/28549) — install this first.
