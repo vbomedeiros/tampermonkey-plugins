@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WaniKani Allowed Answers
 // @namespace    https://github.com/vbomedeiros/tampermonkey-plugins
-// @version      1.0.0
+// @version      1.0.1
 // @description  Show the hidden meanings WaniKani accepts, on item pages, lessons, and reviews
 // @author       Victor Medeiros
 // @match        https://www.wanikani.com/*
@@ -105,9 +105,11 @@
                 const content = element('section', 'subject-section__content');
                 content.append(element('p', 'subject-section__text', text));
                 row.append(title, content);
-                const other = [...container.children].find(section =>
-                    section.querySelector('.subject-section__title-text')?.textContent.trim() === 'Other Meanings');
-                if (other) other.after(row); else container.prepend(row);
+                const synonyms = [...container.children].find(section =>
+                    [...section.querySelectorAll('.subject-section__title-text')].some(node => node.textContent.trim() === 'User Synonyms'));
+                // Generated Notes, a separate script, may already have added its panel.
+                const notes = container.querySelector(':scope > #wk-generated-notes');
+                if (synonyms) synonyms.after(row); else if (notes) notes.before(row); else container.append(row);
                 return row;
             },
         }];

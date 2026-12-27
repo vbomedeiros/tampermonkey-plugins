@@ -89,17 +89,34 @@ test('review rows stay inside the Meaning section and follow the rendered item',
     assert.equal(app.rows().length, 0);
 });
 
-test('lessons add a section after Other Meanings, or first when there is none', async t => {
-    const slide = titles => `<div id="meaning"><div class="subject-slide__sections">${titles.map(title => `<section class="subject-section"><h2 class="subject-section__title"><span class="subject-section__title-text">${title}</span></h2></section>`).join('')}</div></div>`;
-    const app = setup(t, { path: '/subject-lessons/1-2/3', html: slide(['Other Meanings', 'Word Type']) }); await tick();
-    assert.equal(app.rows().length, 1);
-    assert.match(app.rows()[0].previousElementSibling.textContent, /Other Meanings/);
-    assert.match(app.rows()[0].textContent, /Allowed\s*Backstabbing, Disloyalty/);
+const slide = titles => `<div class="character-header--vocabulary"><span class="character-header__characters">裏切り</span></div><div id="meaning"><div class="subject-slide__sections">${titles.map(title => `<section class="subject-section"><h2 class="subject-section__title"><span class="subject-section__title-text">${title}</span></h2></section>`).join('')}</div></div>`;
+const order = app => [...app.w.document.querySelector('.subject-slide__sections').children].map(node => node.querySelector('h2').textContent.trim());
+
+test('lessons add a section after User Synonyms, or last when there is none', async t => {
+    const app = setup(t, { path: '/subject-lessons/1-2/3', html: slide(['Other Meanings', 'Word Type', 'Meaning Notes', 'User Synonyms']) }); await tick();
+    assert.deepEqual(order(app), ['Other Meanings', 'Word Type', 'Meaning Notes', 'User Synonyms', 'Allowed']);
+    assert.match(app.rows()[0].textContent, /Backstabbing, Disloyalty/);
     app.go('/subject-lessons/1-2/2', slide(['Word Type'])); await tick();
-    assert.equal(app.rows().length, 1);
-    assert.equal(app.rows()[0].previousElementSibling, null);
+    assert.deepEqual(order(app), ['Word Type', 'Allowed']);
     assert.match(app.rows()[0].textContent, /Reverse side/);
 });
+
+const generatedNotes = readFileSync(join(__dirname, '../../wanikani-generated-notes/wanikani-generated-notes.user.js'), 'utf8');
+for (const notesFirst of [true, false]) {
+    test(`lessons place Allowed before Generated Notes when notes load ${notesFirst ? 'first' : 'second'}`, async t => {
+        let finish;
+        const app = setup(t, { path: '/subject-lessons/1-2/3#meaning', html: slide(['Other Meanings', 'User Synonyms']), get_items: () => new Promise(resolve => { finish = resolve; }) });
+        await tick();
+        const loadNotes = async () => {
+            Object.assign(app.w, { GM_getValue: (_key, fallback) => fallback, GM_setValue() {}, GM_xmlhttpRequest() {} });
+            app.w.eval(generatedNotes); await tick();
+        };
+        if (notesFirst) await loadNotes();
+        finish(items); await tick();
+        if (!notesFirst) await loadNotes();
+        assert.deepEqual(order(app), ['Other Meanings', 'User Synonyms', 'Allowed', 'Generated Notes']);
+    });
+}
 
 test('content rendered before items finish loading is filled in afterwards', async t => {
     let finish;

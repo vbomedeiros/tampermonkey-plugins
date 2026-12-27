@@ -12,7 +12,8 @@ the Primary and Alternative meanings.
 
 - Adds an **Allowed** row after Alternative on radical, kanji, and vocabulary pages,
   and in the item info for reviews, lesson quizzes, and extra study.
-- Adds an **Allowed** section after Other Meanings on a lesson's Meaning tab.
+- Adds an **Allowed** section after User Synonyms on a lesson's Meaning tab, before
+  Generated Notes if that script is installed.
 - Adds nothing when an item has no hidden allowed meanings. Meanings already shown
   as Primary or Alternative are not repeated.
 - Shows "Unavailable" with the reason if item data cannot be loaded.
@@ -43,5 +44,5 @@ npm test
 ```
 
 The DOM tests use synthetic data and markup. The public vocabulary and radical page
-layouts were inspected while signed out in December 2026. The script has not yet been
-verified on the live site, including lessons and reviews.
+layouts were inspected while signed out in December 2026. Version 1.0.0 was confirmed
+working in a live vocabulary lesson; reviews have not yet been verified live.
