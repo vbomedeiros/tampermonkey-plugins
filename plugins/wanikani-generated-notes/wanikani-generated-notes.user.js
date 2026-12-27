@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WaniKani Generated Notes
 // @namespace    https://github.com/vbomedeiros/tampermonkey-plugins
-// @version      1.0.1
+// @version      1.0.3
 // @description  Show saved Anki GeneratedNotes in vocabulary pages, lessons, and answered reviews
 // @author       Victor Medeiros
 // @match        https://www.wanikani.com/*
@@ -43,18 +43,40 @@
     function sanitized(html) {
         const source = document.createElement('template');
         source.innerHTML = String(html || '');
-        const allowed = new Set(['H2', 'H3', 'H4', 'P', 'DIV', 'BR', 'HR', 'UL', 'OL', 'LI', 'STRONG', 'B', 'EM', 'I', 'RUBY', 'RT', 'RP']);
+        const allowed = new Set(['H2', 'H3', 'H4', 'P', 'DIV', 'BR', 'HR', 'UL', 'OL', 'LI', 'STRONG', 'B', 'EM', 'I', 'RUBY', 'RT', 'RP',
+            'TABLE', 'CAPTION', 'THEAD', 'TBODY', 'TFOOT', 'TR', 'TH', 'TD']);
         const drop = new Set(['SCRIPT', 'STYLE', 'IFRAME', 'OBJECT', 'EMBED', 'SVG', 'MATH', 'TEMPLATE', 'FORM', 'INPUT', 'BUTTON', 'TEXTAREA']);
+        // H1/H5/H6 become styled text so they cannot pick up WaniKani's page-heading styles.
+        const headingSizes = { H1: '1.4em', H5: '1.05em', H6: '1.05em' };
+        function heading(tag) {
+            const node = document.createElement('div');
+            node.setAttribute('role', 'heading');
+            node.setAttribute('aria-level', tag[1]);
+            Object.assign(node.style, { fontSize: headingSizes[tag], fontWeight: '600', margin: '12px 0 8px' });
+            return node;
+        }
         function copy(node, target) {
             if (node.nodeType === 3) { target.append(document.createTextNode(node.textContent)); return; }
             if (node.nodeType !== 1 || drop.has(node.tagName.toUpperCase())) return;
-            const element = allowed.has(node.tagName.toUpperCase()) ? document.createElement(node.tagName.toLowerCase()) : document.createDocumentFragment();
+            const tag = node.tagName.toUpperCase();
+            const element = headingSizes[tag] ? heading(tag) : allowed.has(tag) ? document.createElement(node.tagName.toLowerCase()) : document.createDocumentFragment();
             for (const child of node.childNodes) copy(child, element);
             target.append(element);
         }
         const fragment = document.createDocumentFragment();
         for (const node of source.content.childNodes) copy(node, fragment);
         return fragment;
+    }
+
+    // Source styles are stripped, so give tables readable borders and spacing here.
+    function styleTables(root) {
+        for (const table of root.querySelectorAll('table')) {
+            Object.assign(table.style, { borderCollapse: 'collapse', margin: '0.75em 0' });
+        }
+        for (const cell of root.querySelectorAll('th, td')) {
+            Object.assign(cell.style, { border: '1px solid rgba(128, 128, 128, 0.5)', padding: '0.4em 0.75em', textAlign: 'left', verticalAlign: 'top' });
+            if (cell.tagName === 'TH') cell.style.fontWeight = 'bold';
+        }
     }
 
     function request(action, params = {}, apiKey = settings.apiKey) {
@@ -179,6 +201,7 @@
         content.replaceChildren();
         if (entry?.characters === subject.characters && entry.state === 'ready') {
             content.append(sanitized(entry.html));
+            styleTables(content);
             source.textContent = `Anki · ${settings.profile} · Saved ${new Date(entry.checkedAt).toLocaleString()}`;
         } else {
             const messages = {

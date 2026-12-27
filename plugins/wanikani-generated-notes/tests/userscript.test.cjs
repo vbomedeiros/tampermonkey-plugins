@@ -127,6 +127,37 @@ test('sanitization removes active markup and attributes while retaining semantic
     assert.equal(content.innerHTML, '<p>Safe<strong> bold</strong></p>');
 });
 
+test('unsupported heading levels become larger inline-styled text without source attributes', t => {
+    const saved = linked();
+    saved[KEY].links[7235].html = '<h1 onclick="evil()" style="position:fixed">裏切り</h1><h2>Overview</h2><h6>Minor</h6>';
+    const app = setup({ saved, handler: () => new Promise(() => {}) });
+    t.after(() => app.dom.window.close());
+    const [title, section, minor] = app.w.document.querySelector('.wkgn-content').children;
+    assert.equal(title.tagName, 'DIV');
+    assert.equal(title.textContent, '裏切り');
+    assert.equal(title.style.fontSize, '1.4em');
+    assert.equal(title.getAttribute('aria-level'), '1');
+    assert.equal(title.style.position, '');
+    assert.equal(title.hasAttribute('onclick'), false);
+    assert.equal(section.outerHTML, '<h2>Overview</h2>');
+    assert.equal(minor.style.fontSize, '1.05em');
+});
+
+test('tables keep their rows and cells but not source attributes', t => {
+    const saved = linked();
+    saved[KEY].links[7235].html = '<div><table onclick="evil()" style="position:fixed"><tbody><tr><th>English equivalent</th> <th>Nuance</th></tr><tr><td class="x"><strong>Betrayal</strong></td> <td>Closest<script>evil()</script></td></tr></tbody></table></div>';
+    const app = setup({ saved, handler: () => new Promise(() => {}) });
+    t.after(() => app.dom.window.close());
+    const table = app.w.document.querySelector('.wkgn-content table');
+    assert.deepEqual([...table.rows].map(row => [...row.cells].map(cell => cell.textContent)),
+        [['English equivalent', 'Nuance'], ['Betrayal', 'Closest']]);
+    assert.ok(table.querySelector('td > strong'));
+    assert.equal(table.querySelector('[class], [onclick], script'), null);
+    assert.equal(table.hasAttribute('onclick'), false);
+    assert.equal(table.style.position, '');
+    assert.notEqual(table.rows[0].cells[0].style.border, '');
+});
+
 test('Turbo navigation does not duplicate panels or publish a late search into the next subject', async t => {
     let resolveSearch;
     const app = setup({ saved: { [SETTINGS]: linked()[SETTINGS] }, handler: body => {

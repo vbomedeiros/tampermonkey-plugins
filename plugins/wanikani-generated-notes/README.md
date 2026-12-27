@@ -57,7 +57,7 @@ separated by this initial implementation.
 Only `getActiveProfile`, `findNotes`, and `notesInfo` are called. No Anki notes,
 cards, or scheduling are modified, and no AI generation is performed. Requests
 use Tampermonkey’s localhost permission and retain configured AnkiConnect
-authentication. HTML is rendered using a semantic allowlist without scripts,
+authentication. HTML is rendered using a semantic allowlist (including tables) without scripts,
 external images, source styles, or event handlers.
 
 ## Tests
@@ -69,7 +69,7 @@ npm ci
 npm test
 ```
 
-The 15 DOM tests cover automatic first-use lookup, exact matching, replacement
+The 19 DOM tests cover automatic first-use lookup, exact matching, replacement
 note IDs, cache reuse and offline behavior, profile mismatch, missing/duplicate
 matches, partial responses, sanitization, navigation races, lesson tabs, and
 review answer gating, asynchronous section replacement, rendered-item identity,
