@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         WaniKani Double-Check (vbomedeiros)
 // @namespace    https://github.com/vbomedeiros/tampermonkey-plugins
-// @version      1.0.0
-// @description  Retype or re-mark answers in reviews, extra study, and lesson quizzes. Double-Check 3.2.10 with a rewritten install that survives in-app navigation.
+// @version      1.0.1
+// @description  Retype or re-mark answers in reviews and extra study. Double-Check 3.2.10 with a rewritten install that survives in-app navigation.
 // @author       Robin Findley (original), Victor Medeiros (this version)
 // @match        https://www.wanikani.com/*
 // @icon         https://www.google.com/s2/favicons?sz=64&domain=wanikani.com
@@ -87,13 +87,15 @@
     let our_nodes = [];    // Everything we added to the current page.
     let blocked;           // Quiz element where we failed, and so left WaniKani alone.
     let menu_ready = false;
-    let retry_timer, waiting_since, warned, importing, last_render;
+    let retry_timer, waiting_since, warned, importing, import_error, last_render;
 
     function reconcile() {
         clearTimeout(retry_timer);
         if (!window.document) return;
         const element = document.querySelector('[data-controller~="quiz-input"]');
-        const usable = element && element !== blocked && !document.documentElement.hasAttribute('data-turbo-preview');
+        // Lesson quizzes lack the score counters we rely on, and mistakes there are not recorded anyway.
+        const usable = element && element !== blocked && !document.documentElement.hasAttribute('data-turbo-preview') &&
+            !location.pathname.startsWith('/subject-lessons/');
         const quiz = usable && window.Stimulus && get_controller('quiz-input');
         if (quiz_input && quiz !== quiz_input) detach();
         if (!usable) {
@@ -123,9 +125,8 @@
     }
 
     function ready() {
-        const missing = missing_parts();
-        if (missing.length === 1 && missing[0] === 'answer helpers') import_helpers();
-        return !missing.length;
+        if (!response_helpers || !wanakana) import_helpers();
+        return !missing_parts().length;
     }
 
     // Controllers can connect without changing the page, so look again soon.
@@ -134,19 +135,25 @@
         const slow = Date.now() - waiting_since > SLOW_MS;
         if (slow && !warned) {
             warned = true;
-            console.error(`[${script_name}] Still waiting for:`, missing_parts());
+            console.error(`[${script_name}] Still waiting for: ${missing_parts().join(', ')}`, import_error || '');
             notice('Double-Check could not attach to this quiz yet, so answers cannot be undone. Details are in the console.');
         }
         retry_timer = setTimeout(reconcile, slow ? 1000 : RETRY_MS);
     }
 
-    function import_helpers() {
-        importing = importing || Promise.all([
-            importShim('lib/answer_checker/utils/response_helpers'),
-            importShim('wanakana'),
-        ]).then(modules => { [response_helpers, wanakana] = modules; })
-            .catch(err => console.warn(`[${script_name}]`, err))
-            .finally(() => { importing = undefined; schedule(); });
+    async function import_helpers() {
+        if (importing) return;
+        importing = true;
+        try {
+            [response_helpers, wanakana] = await Promise.all([
+                importShim('lib/answer_checker/utils/response_helpers'),
+                importShim('wanakana'),
+            ]);
+            schedule();
+        } catch (err) {
+            import_error = err; // wait() retries at its own pace. Retrying from here could freeze the page.
+        }
+        importing = false;
     }
 
     function attach(quiz) {
@@ -1033,7 +1040,8 @@
     new MutationObserver(schedule).observe(document.documentElement, {
         childList: true, subtree: true, attributes: true, attributeFilter: ['data-turbo-preview'],
     });
-    // Open Framework picks its menu by URL, which Turbo updates after the page when redirected.
+    // When redirected, Turbo updates the URL after the page. Both of these depend on it.
+    document.addEventListener('turbo:load', schedule);
     document.addEventListener('turbo:load', add_settings_link);
     load_settings();
     reconcile();

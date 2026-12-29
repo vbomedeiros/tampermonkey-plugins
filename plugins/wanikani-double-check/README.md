@@ -21,8 +21,10 @@ the script still works, with default settings and no settings menu.
 - `+` / `-` or **Mark Right / Wrong**, if allowed in the settings.
 - Everything else from the original: mistake delay, Lightning Mode, typo and
   wrong-reading warnings, automatic item info.
-- Runs in reviews, extra study, recent mistakes, and lesson quizzes. The original
-  does not run in lesson quizzes.
+- Runs in reviews, extra study, and recent mistakes. Like the original, it stays out of
+  the quiz at the end of a lesson. That page has no score counters, which this code
+  needs, and mistakes there are not recorded: WaniKani only stores that the lesson was
+  started.
 
 ## What was wrong with 3.2.10
 
@@ -57,5 +59,5 @@ npm ci
 npm test
 ```
 
-The tests use synthetic markup and controllers. This version has not yet been verified
-live on WaniKani; lesson quizzes in particular are new territory for this code.
+The tests use synthetic markup and controllers. Reviews were confirmed working on
+WaniKani itself with 1.0.0, in December 2026.

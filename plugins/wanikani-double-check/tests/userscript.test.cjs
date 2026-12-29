@@ -13,8 +13,8 @@ const QUIZ = `<a class="summary-button" href="/">Home</a>${NAMES.filter(name => 
 const RURA = { id: 1, type: 'Vocabulary', readings: [{ text: 'うら', reading: 'うら' }], meanings: [{ text: 'Backside' }] };
 
 // Stands in for WaniKani. Controllers belong to elements, as in Stimulus, so new markup gets new ones.
-function setup(t, { html = QUIZ, settings = {}, wkof = true, connected = true, before } = {}) {
-    const dom = new JSDOM(html, { url: 'https://www.wanikani.com/subjects/review', runScripts: 'outside-only' });
+function setup(t, { html = QUIZ, settings = {}, wkof = true, connected = true, before, path = '/subjects/review', slow = 10000 } = {}) {
+    const dom = new JSDOM(html, { url: `https://www.wanikani.com${path}`, runScripts: 'outside-only' });
     t.after(() => dom.window.close());
     const w = dom.window, document = w.document, controllers = new Map(), commits = [], errors = [];
     w.console.error = (...args) => errors.push(args); w.console.warn = () => {}; w.console.log = () => {};
@@ -44,7 +44,7 @@ function setup(t, { html = QUIZ, settings = {}, wkof = true, connected = true, b
     w.dbManager = { getStudyMaterial: async () => ({ meaning_synonyms: [] }) };
     if (wkof) w.wkof = { settings: {}, include() {}, ready: async () => {}, Menu: { insert_script_link() {} }, Settings: { load: async (id, defaults) => { w.wkof.settings[id] = { ...defaults, delay_wrong: false, ...settings }; }, save() {} } };
     before?.(w);
-    w.eval(script);
+    w.eval(script.replace('SLOW_MS = 10000', `SLOW_MS = ${slow}`));
     app.buttons = () => [...document.querySelectorAll('#option-retype')];
     app.usable = () => app.buttons().map(button => !button.querySelector('a').classList.contains(OFF));
     app.show = body => { document.body.innerHTML = body; };
@@ -144,6 +144,40 @@ test('waits for controllers that connect late, and ignores Turbo previews', asyn
     assert.equal(app.buttons().length, 0);
     app.w.document.documentElement.removeAttribute('data-turbo-preview'); await tick();
     assert.equal(app.buttons().length, 1);
+});
+
+test('says what is missing if it cannot attach, and recovers', async t => {
+    const app = setup(t, { slow: 60, html: QUIZ.replace('data-controller="quiz-statistics"', 'id="later"') }); await tick(200);
+    assert.match(app.notice(), /could not attach/);
+    assert.match(app.errors[0][0], /Still waiting for: quiz-statistics$/);
+    app.w.document.querySelector('#later').dataset.controller = 'quiz-statistics'; await tick(1100);
+    assert.equal(app.notice(), '');
+    assert.equal(app.buttons().length, 1);
+});
+
+test('stays out of lesson quizzes without a notice', async t => {
+    const app = setup(t, { path: '/subject-lessons/123/quiz?queue=1-2-3', slow: 60 }); await tick(250);
+    assert.equal(app.buttons().length, 0);
+    assert.equal(app.notice(), '');
+    app.submit();
+    assert.equal(app.commits[0][0], 'native');
+});
+
+test('installs in reviews when the URL changes only after the page does', async t => {
+    const app = setup(t, { path: '/subject-lessons/123/quiz', html: '<h1>Done</h1>' }); await tick();
+    app.show(QUIZ); await tick();
+    assert.equal(app.buttons().length, 0);
+    app.w.history.replaceState(null, '', '/subjects/review');
+    app.w.document.dispatchEvent(new app.w.Event('turbo:load', { bubbles: true })); await tick();
+    assert.equal(app.buttons().length, 1);
+});
+
+test('a helper module that cannot be imported is retried slowly, not in a loop', async t => {
+    let attempts = 0;
+    const app = setup(t, { slow: 60, before: w => { w.importShim = async () => { if (++attempts > 1000) return new Promise(() => {}); throw new Error('renamed'); }; } }); await tick(300);
+    assert.ok(attempts > 1 && attempts < 30, `${attempts} attempts`);
+    assert.match(app.errors[0][0], /answer helpers/);
+    assert.equal(app.errors[0][1].message, 'renamed');
 });
 
 test('a quick second Enter is not applied to the next question', async t => {
