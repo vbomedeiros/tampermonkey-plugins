@@ -89,16 +89,24 @@
     let menu_ready = false;
     let retry_timer, waiting_since, warned, importing, import_error, last_render;
 
+    // The quiz on this page, if it is one we handle.
+    function find_quiz_element() {
+        // Lesson quizzes lack the score counters we rely on, and mistakes there are not recorded anyway.
+        // Not an @exclude: from a lesson you can reach reviews without a page load, and we must be there.
+        if (location.pathname.startsWith('/subject-lessons/')) return;
+        // A cached copy, shown while the real page loads.
+        if (document.documentElement.hasAttribute('data-turbo-preview')) return;
+        const element = document.querySelector('[data-controller~="quiz-input"]');
+        if (element !== blocked) return element;
+    }
+
     function reconcile() {
         clearTimeout(retry_timer);
         if (!window.document) return;
-        const element = document.querySelector('[data-controller~="quiz-input"]');
-        // Lesson quizzes lack the score counters we rely on, and mistakes there are not recorded anyway.
-        const usable = element && element !== blocked && !document.documentElement.hasAttribute('data-turbo-preview') &&
-            !location.pathname.startsWith('/subject-lessons/');
-        const quiz = usable && window.Stimulus && get_controller('quiz-input');
+        const element = find_quiz_element();
+        const quiz = element && window.Stimulus && get_controller('quiz-input');
         if (quiz_input && quiz !== quiz_input) detach();
-        if (!usable) {
+        if (!element) {
             waiting_since = undefined;
             return;
         }

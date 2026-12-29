@@ -163,6 +163,15 @@ test('stays out of lesson quizzes without a notice', async t => {
     assert.equal(app.commits[0][0], 'native');
 });
 
+test('going from reviews to a lesson quiz removes everything it added', async t => {
+    const app = setup(t); await tick();
+    app.w.history.pushState(null, '', '/subject-lessons/123/quiz');
+    app.show(QUIZ); await tick();
+    assert.equal(app.w.document.querySelectorAll('[data-doublecheck]').length, 0);
+    app.submit();
+    assert.equal(app.commits[0][0], 'native');
+});
+
 test('installs in reviews when the URL changes only after the page does', async t => {
     const app = setup(t, { path: '/subject-lessons/123/quiz', html: '<h1>Done</h1>' }); await tick();
     app.show(QUIZ); await tick();
