@@ -163,6 +163,24 @@ Real example: `wanikani-jisho-search-link` uses this pattern for the `/search` p
 
 ---
 
+## Installing twice
+
+The opposite failure to not running after navigation is running twice on one page. Wanikani
+Double-Check 3.2.10 did this: it added a second, dead set of buttons until the page was
+refreshed. Assume setup can run again at any time, because:
+
+- `turbo:load`, and so Open Framework's `on_pageload`, can fire more than once per page.
+- Browser Back restores a cached copy of the page **with your elements in it but without
+  their listeners**. An "already there?" check on its own would keep the dead copy.
+- A delayed or retrying setup from the previous page can finish on the next one.
+
+So keep references to the nodes you added. If they are not exactly the marked nodes on the
+page, remove every marked node and add new ones. Limit how often that can happen, or two
+scripts that disagree can freeze the page. Real example: `reconcile()` in
+`wanikani-double-check`.
+
+---
+
 ## Real example — `wanikani-to-anki` (before/after)
 
 ### Before (v4.8.0 — broken on Turbo nav)

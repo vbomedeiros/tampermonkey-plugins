@@ -1,17 +1,22 @@
 // ==UserScript==
-// @name        Wanikani Double-Check
-// @namespace   wkdoublecheck
-// @description Allows retyping typo'd answers, or marking wrong when WK's typo tolerance is too lax.
-// @match       https://www.wanikani.com/*
-// @version     3.2.10
-// @author      Robin Findley
-// @copyright   2017-2026, Robin Findley
-// @license     MIT; http://opensource.org/licenses/MIT
-// @run-at      document-end
-// @grant       none
-// @downloadURL https://update.greasyfork.org/scripts/35063/Wanikani%20Double-Check.user.js
-// @updateURL https://update.greasyfork.org/scripts/35063/Wanikani%20Double-Check.meta.js
+// @name         WaniKani Double-Check (vbomedeiros)
+// @namespace    https://github.com/vbomedeiros/tampermonkey-plugins
+// @version      1.0.0
+// @description  Retype or re-mark answers in reviews, extra study, and lesson quizzes. Double-Check 3.2.10 with a rewritten install that survives in-app navigation.
+// @author       Robin Findley (original), Victor Medeiros (this version)
+// @match        https://www.wanikani.com/*
+// @icon         https://www.google.com/s2/favicons?sz=64&domain=wanikani.com
+// @run-at       document-end
+// @grant        none
+// @copyright    2017-2026, Robin Findley
+// @license      MIT; http://opensource.org/licenses/MIT
+// @updateURL    https://raw.githubusercontent.com/vbomedeiros/tampermonkey-plugins/main/plugins/wanikani-double-check/wanikani-double-check.user.js
+// @downloadURL  https://raw.githubusercontent.com/vbomedeiros/tampermonkey-plugins/main/plugins/wanikani-double-check/wanikani-double-check.user.js
 // ==/UserScript==
+
+// Based on Wanikani Double-Check 3.2.10 by Robin Findley (MIT):
+//   https://greasyfork.org/en/scripts/35063-wanikani-double-check
+// Disable that script while this one is enabled. Settings are shared with it.
 
 // HOTKEYS:
 //   "+"      - Marks answer as 'correct'.
@@ -20,97 +25,215 @@
 
 // SEE SETTINGS BELOW.
 
-window.doublecheck = {};
+(function() {
+    'use strict';
 
-(async function(gobj) {
+    /* global wkof, Stimulus, importShim */
 
-    /* global wkof, Stimulus, WaniKani, importShim */
+    const script_name = 'Double-Check';
+    const MARK = 'data-doublecheck'; // On every node we add, so that copies can be found and removed.
+    const REQUIRED = ['quiz-input', 'quiz-queue', 'additional-content', 'item-info', 'quiz-audio', 'quiz-statistics', 'quiz-progress', 'quiz-header'];
+    const RETRY_MS = 50;
+    const REDRAW_MS = 250; // Never redraw more often, in case another script fights over the buttons.
+    const SLOW_MS = 10000; // Tell the user if we still can't attach after this long.
 
-    let script_name = 'Double-Check';
-    let wkof_version_needed = '1.2.6';
+    const other_copy = window.doublecheck;
+    const gobj = window.doublecheck = {};
 
-    let wkof_check_result = promise();
-    let wkof_check_retries = 3;
-    async function check_wkof() {
-        if (!window.wkof) {
-            if (--wkof_check_retries >= 0) {
-                setTimeout(check_wkof, 1000);
-                return wkof_check_result;
-            }
-            if (confirm(script_name+' requires Wanikani Open Framework.\nDo you want to be forwarded to the installation instructions?')) {
-                window.location.href = 'https://community.wanikani.com/t/instructions-installing-wanikani-open-framework/28549';
-            }
-            return wkof_check_result;
-        }
-        if (wkof.version.compare_to(wkof_version_needed) === 'older') {
-            if (confirm(script_name+' requires Wanikani Open Framework version '+wkof_version_needed+'.\nDo you want to be forwarded to the update page?')) {
-                window.location.href = 'https://greasyfork.org/en/scripts/38582-wanikani-open-framework';
-            }
-            return wkof_check_result;
-        }
-        wkof_check_result.resolve();
-        return wkof_check_result;
-    }
-    await check_wkof();
+    const defaults = {
+        allow_retyping: true,
+        allow_change_correct: false,
+        show_corrected_answer: false,
+        allow_change_incorrect: false,
+        typo_action: 'ignore',
+        wrong_answer_type_action: 'warn',
+        wrong_number_n_action: 'warn',
+        small_kana_action: 'warn',
+        kanji_reading_for_vocab_action: 'warn',
+        kanji_meaning_for_vocab_action: 'warn',
+        delay_wrong: true,
+        delay_multi_meaning: false,
+        delay_slightly_off: false,
+        delay_period: 1.5,
+        warn_burn: 'never',
+        burn_delay_period: 1.5,
+        show_lightning_button: true,
+        lightning_enabled: false,
+        srs_msg_period: 1.2,
+        autoinfo_correct: false,
+        autoinfo_incorrect: false,
+        autoinfo_multi_meaning: false,
+        autoinfo_slightly_off: false,
+        show_retype_button: true,
+        show_change_button: true
+    };
 
-    const delay_before_installing = 500; // milliseconds
-    wkof.on_pageload([
-        '/subjects/extra_study',
-        '/subjects/review',
-        '/recent-mistakes/*/quiz'
-    ], () => setTimeout(load_script, delay_before_installing));
-
-    function load_script() {
-        wkof.include('Menu,Settings');
-        wkof.ready('Menu,Settings').then(setup);
-    }
-
-    let settings;
+    let settings = Object.assign({}, defaults); // Used until Open Framework loads the saved ones.
     let quiz_input, quiz_queue, additional_content, item_info, quiz_audio, quiz_stats, quiz_progress, quiz_header, last_answers, response_helpers, wanakana;
     let answer_checker, answer_check, subject_stats, subject_stats_cache, session_stats;
-    let old_submit_handler, ignore_submit, state, delay_timer, end_of_session_delay;
+    let ignore_submit, evaluating, committed, state, delay_timer, end_of_session_delay;
     let subject, synonyms, accepted_meanings, accepted_readings, srs_mgr;
     let qtype, new_answer_check, first_answer_check;
 
-    function promise(){let a,b,c=new Promise(function(d,e){a=d;b=e;});c.resolve=a;c.reject=b;return c;}
+    //========================================================================
+    // Lifecycle
+    //
+    // WaniKani changes pages without reloading, may show a cached copy of a page
+    // (with our buttons in it, but dead), and connects its controllers whenever they
+    // finish loading. So don't count page-load events: compare what is installed
+    // with what is on the page, and fix the difference. Safe to run at any time.
+    //========================================================================
+    let hooks;             // AbortController for the current quiz's listeners.
+    let our_nodes = [];    // Everything we added to the current page.
+    let blocked;           // Quiz element where we failed, and so left WaniKani alone.
+    let menu_ready = false;
+    let retry_timer, waiting_since, warned, importing, last_render;
 
-    //------------------------------------------------------------------------
-    // setup() - Set up the menu link and default settings.
-    //------------------------------------------------------------------------
-    let fresh_load = true;
-    function setup() {
-        fresh_load = true;
-        wkof.Menu.insert_script_link({name:'doublecheck',submenu:'Settings',title:'Double-Check',on_click:open_settings});
+    function reconcile() {
+        clearTimeout(retry_timer);
+        if (!window.document) return;
+        const element = document.querySelector('[data-controller~="quiz-input"]');
+        const usable = element && element !== blocked && !document.documentElement.hasAttribute('data-turbo-preview');
+        const quiz = usable && window.Stimulus && get_controller('quiz-input');
+        if (quiz_input && quiz !== quiz_input) detach();
+        if (!usable) {
+            waiting_since = undefined;
+            return;
+        }
+        if (other_copy || window.doublecheck !== gobj) {
+            detach();
+            blocked = element;
+            notice('Another copy of Double-Check is enabled, so this one is standing by. Disable the old one in Tampermonkey, then reload.');
+            return;
+        }
+        if (!quiz_input) {
+            if (!ready()) return wait();
+            attach(quiz);
+        }
+        const intact = our_nodes.length && our_nodes.every(node => node.isConnected);
+        if (intact && document.querySelectorAll(`[${MARK}]`).length === our_nodes.length) return;
+        const too_soon = last_render + REDRAW_MS - Date.now();
+        if (too_soon > 0) retry_timer = setTimeout(reconcile, too_soon); else render();
+    }
 
-        let defaults = {
-            allow_retyping: true,
-            allow_change_correct: false,
-            show_corrected_answer: false,
-            allow_change_incorrect: false,
-            typo_action: 'ignore',
-            wrong_answer_type_action: 'warn',
-            wrong_number_n_action: 'warn',
-            small_kana_action: 'warn',
-            kanji_reading_for_vocab_action: 'warn',
-            kanji_meaning_for_vocab_action: 'warn',
-            delay_wrong: true,
-            delay_multi_meaning: false,
-            delay_slightly_off: false,
-            delay_period: 1.5,
-            warn_burn: 'never',
-            burn_delay_period: 1.5,
-            show_lightning_button: true,
-            lightning_enabled: false,
-            srs_msg_period: 1.2,
-            autoinfo_correct: false,
-            autoinfo_incorrect: false,
-            autoinfo_multi_meaning: false,
-            autoinfo_slightly_off: false,
-            show_retype_button: true,
-            show_change_button: true
-        };
-        return wkof.Settings.load('doublecheck', defaults)
-            .then(init_ui);
+    function missing_parts() {
+        const missing = window.Stimulus ? REQUIRED.filter(name => !get_controller(name)) : ['Stimulus'];
+        if (!response_helpers || !wanakana) missing.push('answer helpers');
+        return missing;
+    }
+
+    function ready() {
+        const missing = missing_parts();
+        if (missing.length === 1 && missing[0] === 'answer helpers') import_helpers();
+        return !missing.length;
+    }
+
+    // Controllers can connect without changing the page, so look again soon.
+    function wait() {
+        waiting_since = waiting_since || Date.now();
+        const slow = Date.now() - waiting_since > SLOW_MS;
+        if (slow && !warned) {
+            warned = true;
+            console.error(`[${script_name}] Still waiting for:`, missing_parts());
+            notice('Double-Check could not attach to this quiz yet, so answers cannot be undone. Details are in the console.');
+        }
+        retry_timer = setTimeout(reconcile, slow ? 1000 : RETRY_MS);
+    }
+
+    function import_helpers() {
+        importing = importing || Promise.all([
+            importShim('lib/answer_checker/utils/response_helpers'),
+            importShim('wanakana'),
+        ]).then(modules => { [response_helpers, wanakana] = modules; })
+            .catch(err => console.warn(`[${script_name}]`, err))
+            .finally(() => { importing = undefined; schedule(); });
+    }
+
+    function attach(quiz) {
+        if (warned) document.querySelector('#doublecheck-notice')?.remove();
+        waiting_since = warned = undefined;
+        quiz_input = quiz;
+        last_render = 0;
+        additional_content = get_controller('additional-content');
+        answer_checker = undefined;
+        subject_stats_cache = new Map();
+        session_stats = {};
+        state = 'first_submit';
+        ignore_submit = evaluating = committed = false;
+        hooks = new AbortController();
+        document.body.addEventListener('keypress', handle_rightwrong_hotkey, {signal: hooks.signal});
+        document.body.addEventListener('keydown', handle_retype_hotkey, {signal: hooks.signal});
+        quiz_input.submitAnswer = submit_handler;
+    }
+
+    function detach() {
+        if (!quiz_input) return;
+        hooks.abort();
+        clear_delay();
+        if (quiz_input.submitAnswer === submit_handler) delete quiz_input.submitAnswer; // Uncovers WaniKani's own.
+        quiz_input = undefined;
+        remove_ui();
+    }
+
+    function remove_ui() {
+        for (const node of document.querySelectorAll(`[${MARK}], #doublecheck_script_link`)) node.remove();
+        our_nodes = [];
+    }
+
+    let scheduled = false;
+    function schedule() {
+        if (scheduled) return;
+        scheduled = true;
+        queueMicrotask(() => { scheduled = false; reconcile(); });
+    }
+
+    // Undo needs WaniKani's cooperation in many places. If one changes, step aside
+    // for this quiz instead of leaving it stuck.
+    async function submit_handler(e) {
+        const quiz = quiz_input;
+        try {
+            return await new_submit_handler(e);
+        } catch (err) {
+            console.error(`[${script_name}]`, err);
+            if (quiz !== quiz_input) return; // The quiz was replaced while we were working.
+            blocked = quiz.element;
+            detach();
+            if (committed) {
+                notice('Double-Check hit an error after submitting this answer. Reload the page to continue safely.');
+            } else {
+                quiz.inputContainerTarget.removeAttribute('correct');
+                quiz.inputEnabled = true;
+                notice('Double-Check hit an error and turned itself off for this quiz. Your answer was not submitted: press Enter to submit it without undo, or reload to try again.');
+            }
+        }
+    }
+
+    function notice(text) {
+        document.querySelector('#doublecheck-notice')?.remove();
+        const bar = document.createElement('div');
+        bar.id = 'doublecheck-notice';
+        bar.setAttribute('role', 'status');
+        bar.title = 'Click to dismiss';
+        bar.textContent = text;
+        bar.style.cssText = 'position:fixed;left:0;right:0;bottom:0;z-index:1000;padding:12px;background:#333;color:#fff;text-align:center;cursor:pointer';
+        bar.addEventListener('click', () => bar.remove());
+        document.body.append(bar);
+    }
+
+    // Open Framework only provides the settings, so retyping must not depend on it.
+    async function load_settings() {
+        for (let tries = 0; !window.wkof && tries < 50; tries++) await new Promise(resolve => setTimeout(resolve, 100));
+        if (!window.wkof) return console.warn(`[${script_name}] Wanikani Open Framework not found. Using default settings.`);
+        try {
+            wkof.include('Menu,Settings');
+            await wkof.ready('Menu,Settings');
+            await wkof.Settings.load('doublecheck', defaults);
+            settings = wkof.settings.doublecheck;
+            menu_ready = true;
+            if (quiz_input) render();
+        } catch (err) {
+            console.warn(`[${script_name}] Could not load settings. Using defaults.`, err);
+        }
     }
 
     //------------------------------------------------------------------------
@@ -120,7 +243,7 @@ window.doublecheck = {};
         let dialog = new wkof.Settings({
             script_id: 'doublecheck',
             title: 'Double-Check Settings',
-            on_save: init_ui,
+            on_save: update_ui,
             pre_open: settings_preopen,
             content: {
                 tabAnswers: {type:'page',label:'Answers',content:{
@@ -219,53 +342,116 @@ window.doublecheck = {};
     }
 
     //------------------------------------------------------------------------
-    // init_ui() - Initialize the user interface.
+    // render() - Put exactly one copy of our interface on the page, wired to the current quiz.
     //------------------------------------------------------------------------
-    async function init_ui() {
-        settings = wkof.settings.doublecheck;
+    function render() {
+        last_render = Date.now();
+        remove_ui();
+        add_settings_link();
 
-        if (fresh_load) {
-            fresh_load = false;
-            await startup();
+        add(document.head, 'beforeend',
+            `<style ${MARK}>
+            #lightning-mode {fill:#ff0; opacity:0.5; width:1rem; display:inline-block;}
+            #lightning-mode.doublecheck-active {opacity:1.0;}
+            wk-icon[icon="thumbs-up"].dblchk--invert {transform:rotate(180deg);}
+            #additional-content>ul>li.hidden {display:none;}
+            </style>`
+        );
+
+        const menu_item = document.querySelector('#scripts-menu') || document.querySelector('.summary-button');
+        if (menu_item) {
+            add(menu_item, 'afterend',
+                `<div id="lightning-mode" ${MARK} class="character-header__menu-navigation-link" hidden>
+                    <a class="lightning-mode summary-button" href="#" title="Lightning Mode - When enabled, auto-\nadvance after answering correctly.">
+                        <svg class="wk-icon wk-icon--lightning" viewBox="0 0 500 500" aria-hidden="true">
+                            <path d="M160,12L126,265L272,265L230,488L415,170L270,170L320,12Z"></path>
+                        </svg>
+                    </a>
+                </div>`
+            ).querySelector('a').addEventListener('click', lightning_clicked);
         }
 
-        // Migrate 'lightning' setting from localStorage.
-        let lightning = localStorage.getItem('lightning');
-        if (lightning === 'false' || lightning === 'true') {
-            localStorage.removeItem('lightning');
-            settings.lightning_enabled = lightning;
-            wkof.Settings.save('doublecheck');
-        }
+        const list = document.querySelector('#additional-content ul');
+        list.style.textAlign = 'center';
+        add(list, 'beforeend',
+            `<li id="option-toggle-rightwrong" ${MARK} class="additional-content__menu-item additional-content__menu-item--5">
+                <a title="Mark Right" class="additional-content__item ${additional_content.toggleDisabledClass}">
+                    <div class="additional-content__item-text">Mark Right</div>
+                    <div class="additional-content__item-icon-container">
+                        <wk-icon icon="thumbs-up" title="Mark Right" viewBox="0 0 512 512" aria-hidden="true"></wk-icon>
+                    </div>
+                </a>
+            </li>`
+        ).addEventListener('click', toggle_result.bind(null,'toggle'));
+        add(list, 'beforeend',
+            `<li id="option-retype" ${MARK} class="additional-content__menu-item additional-content__menu-item--5">
+                <a title="Retype" class="additional-content__item ${additional_content.toggleDisabledClass}">
+                    <div class="additional-content__item-text">Re-type</div>
+                    <div class="additional-content__item-icon-container">
+                        <wk-icon icon="redo" title="Re-type Answer" viewBox="0 0 512 512" aria-hidden="true"></wk-icon>
+                    </div>
+                </a>
+            </li>`
+        ).addEventListener('click', toggle_result.bind(null,'retype'));
 
-        // Initialize the Lightning Mode button.
-        let lightning_icon = document.querySelector('#lightning-mode');
+        update_ui();
+    }
+
+    function add_settings_link() {
+        if (!menu_ready || !quiz_input || document.querySelector('#doublecheck_script_link')) return;
+        try {
+            wkof.Menu.insert_script_link({name:'doublecheck',submenu:'Settings',title:'Double-Check',on_click:open_settings});
+        } catch (err) {
+            console.warn(`[${script_name}] Could not add the settings link.`, err);
+        }
+    }
+
+    function add(target, position, html) {
+        const template = document.createElement('template');
+        template.innerHTML = html.trim();
+        const node = template.content.firstElementChild;
+        target.insertAdjacentElement(position, node);
+        our_nodes.push(node);
+        return node;
+    }
+
+    //------------------------------------------------------------------------
+    // update_ui() - Match our buttons to the settings and the current answer.
+    //------------------------------------------------------------------------
+    function update_ui() {
+        settings = window.wkof?.settings?.doublecheck || settings;
+        if (!quiz_input) return; // Settings can be saved from a page without a quiz.
+
+        const lightning_icon = document.querySelector('#lightning-mode');
         if (lightning_icon) {
             lightning_icon.classList.toggle('doublecheck-active', settings.lightning_enabled);
             lightning_icon.hidden = !settings.show_lightning_button;
         }
 
-        let rightwrong_btn = document.querySelector('#option-toggle-rightwrong');
-        if (rightwrong_btn) rightwrong_btn.classList.toggle('hidden', !((settings.allow_change_correct || settings.allow_change_incorrect) && settings.show_change_button));
-        let retype_btn = document.querySelector('#option-retype');
-        if (retype_btn) retype_btn.classList.toggle('hidden', !(settings.allow_retyping && settings.show_retype_button));
+        const rightwrong_btn = document.querySelector('#option-toggle-rightwrong');
+        const retype_btn = document.querySelector('#option-retype');
+        rightwrong_btn.classList.toggle('hidden', !((settings.allow_change_correct || settings.allow_change_incorrect) && settings.show_change_button));
+        retype_btn.classList.toggle('hidden', !(settings.allow_retyping && settings.show_retype_button));
         resize_buttons();
 
-        additional_content = get_controller('additional-content');
-        if (state === 'second_submit') {
-            if (rightwrong_btn) {
-                rightwrong_btn.querySelector('a').classList.toggle(additional_content.toggleDisabledClass, !(
-                    (new_answer_check.passed && (settings.allow_change_incorrect || !first_answer_check.passed)) ||
-                    (!new_answer_check.passed && (settings.allow_change_correct || first_answer_check.passed))
-                ));
-            }
-            if (retype_btn) {
-                retype_btn.querySelector('a').classList.toggle(additional_content.toggleDisabledClass, !settings.allow_retyping);
-            }
-        } else {
-            if (rightwrong_btn) {
-                rightwrong_btn.querySelector('a').classList.add(additional_content.toggleDisabledClass);
-            }
-        }
+        const answered = (state === 'second_submit');
+        update_rightwrong(answered ? new_answer_check : {reset:true});
+        retype_btn.querySelector('a').classList.toggle(additional_content.toggleDisabledClass, !(answered && settings.allow_retyping));
+    }
+
+    //------------------------------------------------------------------------
+    // update_rightwrong() - Set the label and availability of the Mark Right/Wrong button.
+    //------------------------------------------------------------------------
+    function update_rightwrong(results) {
+        const button = document.querySelector('#option-toggle-rightwrong a');
+        if (!button) return; // Being redrawn; render() will catch up.
+        const mark_wrong = !!results.passed && !results.reset;
+        const allowed = !results.reset && (mark_wrong ?
+            (settings.allow_change_incorrect || !first_answer_check.passed) :
+            (settings.allow_change_correct || first_answer_check.passed));
+        button.classList.toggle(additional_content.toggleDisabledClass, !allowed);
+        button.querySelector('.additional-content__item-text').innerText = (mark_wrong ? 'Mark Wrong' : 'Mark Right');
+        button.querySelector('wk-icon').classList.toggle('dblchk--invert', mark_wrong);
     }
 
     //------------------------------------------------------------------------
@@ -274,8 +460,8 @@ window.doublecheck = {};
     function lightning_clicked(e) {
         if (e) e.preventDefault();
         settings.lightning_enabled = !settings.lightning_enabled;
-        wkof.Settings.save('doublecheck');
-        document.querySelector('#lightning-mode').classList.toggle('doublecheck-active', settings.lightning_enabled);
+        if (menu_ready) wkof.Settings.save('doublecheck');
+        document.querySelector('#lightning-mode')?.classList.toggle('doublecheck-active', settings.lightning_enabled);
         return false;
     }
 
@@ -313,8 +499,8 @@ window.doublecheck = {};
     // toggle_result() - Toggle an answer from right->wrong or wrong->right.
     //------------------------------------------------------------------------
     function toggle_result(new_state) {
+        if (state !== 'second_submit' || committed) return false;
         if (new_state === 'toggle') new_state = (new_answer_check.passed ? 'incorrect' : 'correct');
-        if (state !== 'second_submit') return false;
 
         let input = quiz_input.inputTarget;
         let current_state = (quiz_input.inputContainerTarget.getAttribute('correct') === 'true' ? 'correct' : 'incorrect');
@@ -424,6 +610,7 @@ window.doublecheck = {};
         quiz_audio = get_controller('quiz-audio');
         quiz_header = get_controller('quiz-header');
         last_answers = get_controller('last-answers');
+        srs_mgr = quiz_queue.hasSubjectIdsWithSRSTarget ? quiz_queue.quizQueue.srsManager : undefined;
         if (!final_submit) {
             if (results.exception) {
                 quiz_input.shakeForm();
@@ -432,20 +619,8 @@ window.doublecheck = {};
                 quiz_input.inputTarget.focus();
                 return;
             }
-            let rightwrong = document.querySelector('#option-toggle-rightwrong a');
-            let rightwrong_text = rightwrong.querySelector('.additional-content__item-text');
-            let rightwrong_icon = rightwrong.querySelector('wk-icon');
-            let retype = document.querySelector('#option-retype a');
-            if (!results.passed || (results.reset === true)) {
-                rightwrong.classList.toggle(additional_content.toggleDisabledClass, (results.reset === true) || !(settings.allow_change_correct || first_answer_check.passed));
-                rightwrong_text.innerText = 'Mark Right';
-                rightwrong_icon.classList.remove('dblchk--invert');
-            } else {
-                rightwrong.classList.toggle(additional_content.toggleDisabledClass, (results.reset === true) || !(settings.allow_change_incorrect || !first_answer_check.passed));
-                rightwrong_text.innerText = 'Mark Wrong';
-                rightwrong_icon.classList.add('dblchk--invert');
-            }
-            retype.classList.toggle(additional_content.toggleDisabledClass, (results.reset === true));
+            update_rightwrong(results);
+            document.querySelector('#option-retype a')?.classList.toggle(additional_content.toggleDisabledClass, !!results.reset || !settings.allow_retyping);
 
             if (results.reset) {
                 additional_content.close();
@@ -551,7 +726,8 @@ window.doublecheck = {};
     //------------------------------------------------------------------------
     async function new_submit_handler(e) {
         // Don't process 'submit' if we are ignoring temporarily (to prevent double-tapping past important info)
-        if (ignore_submit) return;
+        // or are still looking up the last answer (or a second Enter would be applied to the next question).
+        if (ignore_submit || evaluating) return;
 
         hide_exception();
 
@@ -580,7 +756,16 @@ window.doublecheck = {};
                 quiz_input.lastAnswer = answer;
 
                 // Do WK's standard answer evaluation.
-                synonyms = (await window.dbManager.getStudyMaterial(subject.id)).meaning_synonyms;
+                const quiz = quiz_input;
+                evaluating = true;
+                try {
+                    synonyms = (await window.dbManager.getStudyMaterial(subject.id))?.meaning_synonyms || [];
+                    answer_checker = answer_checker || await find_answer_checker();
+                } finally {
+                    if (quiz === quiz_input) evaluating = false;
+                }
+                if (quiz !== quiz_input) return false; // The page changed while we were waiting.
+
                 answer_check = answer_checker.evaluate({questionType:qtype, response:answer, item:subject, userSynonyms:synonyms, inputChars:quiz_input.inputChars});
                 if (answer_check.hasOwnProperty('action')) {
                     if (answer_check.action === 'retry') {
@@ -702,8 +887,7 @@ window.doublecheck = {};
 
                 // Process lightning mode according to settings.
                 if (settings.lightning_enabled && answer_check.passed) {
-                    new_submit_handler(e);
-                    return false;
+                    return new_submit_handler(e);
                 }
 
                 return false;
@@ -729,6 +913,7 @@ window.doublecheck = {};
                     window.removeEventListener('didAnswerQuestion', dispatch_didFinalAnswer);
                 }
                 window.addEventListener('didAnswerQuestion', dispatch_didFinalAnswer);
+                committed = true;
                 quiz_queue.submitAnswer(answer, new_answer_check);
 
                 // Nasty audio hack, continued.
@@ -739,12 +924,19 @@ window.doublecheck = {};
                 }, 1);
 
                 if (end_of_session_delay) {
-                    setTimeout(next_item, 500);
+                    const quiz = quiz_input;
+                    ignore_submit = true;
+                    setTimeout(() => {
+                        if (quiz !== quiz_input) return;
+                        ignore_submit = false;
+                        next_item();
+                    }, 500);
                 } else {
                     next_item();
                 }
 
                 function next_item() {
+                    committed = false;
                     quiz_queue.nextItem();
                     set_answer_state({reset:true, unanswer:false});
 
@@ -804,190 +996,45 @@ window.doublecheck = {};
         return Stimulus.getControllerForElementAndIdentifier(document.querySelector(`[data-controller~="${name}"]`),name);
     }
 
-    //------------------------------------------------------------------------
-    // startup() - Install our intercept handlers, and add our Double-Check button and hotkey
-    //------------------------------------------------------------------------
-    async function startup() {
-        // Intercept the submit button handler.
-        let p = promise();
-        quiz_input = undefined;
-        quiz_queue = undefined;
-        additional_content = undefined;
-        item_info = undefined;
-        quiz_audio = undefined;
-        quiz_stats = undefined;
-        quiz_progress = undefined;
-        quiz_header = undefined;
-        answer_checker = undefined;
-
-        async function get_controllers() {
-            try {
-                // Check if all of our hooks into WK are valid, just in case something changed.
-                if (!quiz_input) {
-                    quiz_input = get_controller('quiz-input');
-                    if (!quiz_input) throw 'Controller "quiz-input" not found.';
-                }
-                if (!quiz_queue) {
-                    quiz_queue = get_controller('quiz-queue');
-                    if (!quiz_queue) throw 'Controller "quiz-queue" not found.';
-                }
-                if (!additional_content) {
-                    additional_content = get_controller('additional-content');
-                    if (!additional_content) throw 'Controller "additional-content" not found.';
-                }
-                if (!item_info) {
-                    item_info = get_controller('item-info');
-                    if (!item_info) throw 'Controller "item-info" not found.';
-                }
-                if (!quiz_audio) {
-                    quiz_audio = get_controller('quiz-audio');
-                    if (!quiz_audio) throw 'Controller "quiz-audio" not found.';
-                }
-                if (!quiz_stats) {
-                    quiz_stats = get_controller('quiz-statistics');
-                    if (!quiz_stats) throw 'Controller "quiz-statistics" not found.';
-                }
-                if (!quiz_progress) {
-                    quiz_progress = get_controller('quiz-progress');
-                    if (!quiz_progress) throw 'Controller "quiz-progress" not found.';
-                }
-                if (!quiz_header) {
-                    quiz_header = get_controller('quiz-header');
-                    if (!quiz_header) throw 'Controller "quiz-header" not found.';
-                }
-                if (!response_helpers) {
-                    response_helpers = await importShim('lib/answer_checker/utils/response_helpers');
-                    if (!response_helpers) throw 'Import "lib/answer_checker/utils/response_helpers" failed.';
-                }
-                if (!wanakana) {
-                    wanakana = await importShim('wanakana');
-                    if (!wanakana) throw 'Import "wanakana" failed.';
-                }
-                if (!answer_checker) answer_checker = Stimulus.controllers.find((c)=>c.answerChecker)?.answerChecker;
-                if (!answer_checker) {
-                    let AnswerChecker = (await importShim('lib/answer_checker/answer_checker')).default;
-                    if (!AnswerChecker) throw 'Import "lib/answer_checker/answer_checker" failed.';
-                    answer_checker = new AnswerChecker;
-                }
-                if (quiz_queue.hasSubjectIdsWithSRSTarget) {
-                    srs_mgr = quiz_queue.quizQueue.srsManager;
-                } else {
-                    srs_mgr = undefined;
-                }
-
-                if (quiz_input.submitAnswer !== new_submit_handler) {
-                    old_submit_handler = quiz_input.submitAnswer;
-                    quiz_input.submitAnswer = new_submit_handler;
-                }
-
-                p.resolve();
-            } catch(err) {
-                console.log('Double-Check:', err, ' Retrying...');
-                setTimeout(get_controllers, 250);
-            }
-            return p;
-        }
-
-        await get_controllers();
-
-        subject_stats_cache = new Map();
-        session_stats = {};
-        state = 'first_submit';
-        ignore_submit = false;
-
-        // Install the Lightning Mode button.
-        let scripts_menu = document.getElementById('scripts-menu');
-
-        // Insert CSS
-        document.head.insertAdjacentHTML('beforeend',
-            `<style name="doublecheck">
-            #lightning-mode {fill:#ff0; opacity:0.5; width:1rem; display:inline-block;}
-            #lightning-mode.doublecheck-active {opacity:1.0;}
-            wk-icon[icon="thumbs-up"].dblchk--invert {transform:rotate(180deg);}
-            </style>`
-        );
-
-        // Insert lightning button
-        scripts_menu.insertAdjacentHTML('afterend',
-            `<div id="lightning-mode" class="character-header__menu-navigation-link" hidden>
-                <a class="lightning-mode summary-button" href="#" title="Lightning Mode - When enabled, auto-\nadvance after answering correctly.">
-                    <svg class="wk-icon wk-icon--lightning" title="Mark Right" viewBox="0 0 500 500" aria-hidden="true">
-                        <path d="M160,12L126,265L272,265L230,488L415,170L270,170L320,12Z"></path>
-                    </svg>
-                </a>
-            </div>`
-        );
-        document.querySelector('.lightning-mode').addEventListener('click', lightning_clicked);
-
-        // Install the Double-Check features.
-        document.querySelector('#additional-content ul').style.textAlign = 'center';
-        document.querySelector('#additional-content ul').insertAdjacentHTML('beforeend',
-            `<li id="option-toggle-rightwrong" class="additional-content__menu-item additional-content__menu-item--5">
-                <a title="Mark Right" class="additional-content__item ${additional_content.toggleDisabledClass}">
-                    <div class="additional-content__item-text">Mark Right</div>
-                    <div class="additional-content__item-icon-container">
-                        <wk-icon icon="thumbs-up" title="Mark Right" viewBox="0 0 512 512" aria-hidden="true"></wk-icon>
-                    </div>
-                </a>
-            </li>
-            <li id="option-retype" class="additional-content__menu-item additional-content__menu-item--5">
-                <a title="Retype" class="additional-content__item ${additional_content.toggleDisabledClass}">
-                    <div class="additional-content__item-text">Re-type</div>
-                    <div class="additional-content__item-icon-container">
-                        <wk-icon icon="redo" title="Re-type Answer" viewBox="0 0 512 512" aria-hidden="true"></wk-icon>
-                    </div>
-                </a>
-            </li>`
-        );
-        document.querySelector('#option-toggle-rightwrong').addEventListener('click', toggle_result.bind(null,'toggle'));
-        document.querySelector('#option-retype').addEventListener('click', toggle_result.bind(null,'retype'));
-        let input = quiz_input.inputTarget;
-        document.body.addEventListener('keypress', handle_rightwrong_hotkey);
-        function handle_rightwrong_hotkey(event){
-            if (state !== 'first_submit') {
-                if (!document.querySelector('#wkofs_doublecheck') && (event.target === input || event.target === document.body)) {
-                    if (event.which === 43) {
-                        toggle_result('correct');
-                        event.preventDefault();
-                        event.stopPropagation();
-                    }
-                    if (event.which === 45) {
-                        toggle_result('incorrect');
-                        event.preventDefault();
-                        event.stopPropagation();
-                    }
-                }
-            }
-        };
-        document.body.addEventListener('keydown', handle_retype_hotkey);
-        function handle_retype_hotkey(event){
-            if (state !== 'first_submit') {
-                if (!document.querySelector('#wkofs_doublecheck') && (event.target === input || event.target === document.body)) {
-                    if ((event.which === 27 || event.which === 8)) {
-                        toggle_result('retype');
-                        event.preventDefault();
-                        event.stopPropagation();
-                    } else if (event.ctrlKey && event.key === 'l') {
-                        event.preventDefault();
-                        event.stopPropagation();
-                        lightning_clicked();
-                    }
-                }
-            }
-        };
-
-        document.head.insertAdjacentHTML('beforeend',
-            `<style>
-            #additional-content>ul>li.hidden {display:none;}
-            #answer-form fieldset.confburn button, #answer-form fieldset.confburn input[type=text], #answer-form fieldset.confburn input[type=text]:disabled {
-              background-color: #000 !important;
-              color: #fff;
-              text-shadow: 2px 2px 0 rgba(0,0,0,0.2);
-              transition: background-color 0.1s ease-in;
-              opacity: 1 !important;
-            }
-            </style>`
-        );
+    async function find_answer_checker() {
+        const existing = Stimulus.controllers.find((c)=>c.answerChecker)?.answerChecker;
+        return existing || new (await importShim('lib/answer_checker/answer_checker')).default;
     }
 
-})(window.doublecheck);
+    //------------------------------------------------------------------------
+    // Hotkeys
+    //------------------------------------------------------------------------
+    function hotkeys_active(event) {
+        return state !== 'first_submit' && !document.querySelector('#wkofs_doublecheck') &&
+            (event.target === quiz_input.inputTarget || event.target === document.body);
+    }
+
+    function handle_rightwrong_hotkey(event) {
+        const new_state = {'+':'correct', '-':'incorrect'}[event.key];
+        if (!new_state || !hotkeys_active(event)) return;
+        toggle_result(new_state);
+        event.preventDefault();
+        event.stopPropagation();
+    }
+
+    function handle_retype_hotkey(event) {
+        if (!hotkeys_active(event)) return;
+        if (event.key === 'Escape' || event.key === 'Backspace') {
+            toggle_result('retype');
+        } else if (event.ctrlKey && event.key === 'l') {
+            lightning_clicked();
+        } else {
+            return;
+        }
+        event.preventDefault();
+        event.stopPropagation();
+    }
+
+    new MutationObserver(schedule).observe(document.documentElement, {
+        childList: true, subtree: true, attributes: true, attributeFilter: ['data-turbo-preview'],
+    });
+    // Open Framework picks its menu by URL, which Turbo updates after the page when redirected.
+    document.addEventListener('turbo:load', add_settings_link);
+    load_settings();
+    reconcile();
+})();

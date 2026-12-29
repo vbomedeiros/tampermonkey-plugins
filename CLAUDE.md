@@ -69,7 +69,7 @@ check for independent edits, and verify the saved source after patching. Do not
 modify script storage or unrelated scripts. A successful MCP write is not proof
 that the script works: reload the target page and inspect its actual behavior.
 
-Generated Notes, Allowed Answers, and WaniKani to Anki handle navigation and asynchronous rendering
+Generated Notes, Allowed Answers, Double-Check, and WaniKani to Anki handle navigation and asynchronous rendering
 directly; do not apply the Item Info Injector migration checklist above to them.
 Their current DOM assumptions are documented in their respective READMEs.
 
